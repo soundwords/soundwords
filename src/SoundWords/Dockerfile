@@ -13,5 +13,8 @@ RUN dotnet publish SoundWords.csproj -c Release -o /app/publish /p:UseAppHost=fa
 
 FROM base AS final
 WORKDIR /app
+# tini cleans up ended processes that health checks can leave behind.
+RUN apt-get update && apt-get install -y --no-install-recommends tini \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=build /app/publish .
-ENTRYPOINT ["dotnet", "SoundWords.dll"]
+ENTRYPOINT ["tini", "--", "dotnet", "SoundWords.dll"]

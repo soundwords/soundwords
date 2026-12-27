@@ -5,6 +5,7 @@ using FluentValidation.AspNetCore;
 using LinqToDB;
 using LinqToDB.Extensions.DependencyInjection;
 using LinqToDB.Extensions.Logging;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -29,6 +30,11 @@ builder.Host.UseSerilog((context, loggerConfiguration) =>
                                                .MinimumLevel.Override("Microsoft", LogEventLevel.Information)
                                                .Enrich.FromLogContext()
                                                .Enrich.WithProperty("Application", "SoundWords")
+                                               // The hosting panel asks every few seconds. Only problems are worth a line.
+                                               .Filter.ByExcluding(logEvent => logEvent.Level < LogEventLevel.Warning
+                                                                               && logEvent.Properties.TryGetValue("RequestPath", out LogEventPropertyValue? path)
+                                                                               && path is ScalarValue { Value: string value }
+                                                                               && value.StartsWith("/health/", StringComparison.OrdinalIgnoreCase))
                                                .WriteTo.Console(
                                                    outputTemplate:
                                                    "{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} [{Level}] {SourceContext} {Message}{NewLine}{Exception}");
@@ -138,6 +144,9 @@ builder.Services.AddWebOptimizer((IAssetPipeline pipeline) =>
 
 builder.Services.AddMvc();
 
+builder.Services.AddHealthChecks()
+       .AddCheck<DatabaseHealthCheck>("database", timeout: TimeSpan.FromSeconds(5));
+
 builder.Host.UseServiceProviderFactory(new AutofacServiceProviderFactory());
 builder.Host.ConfigureContainer<ContainerBuilder>((context, containerBuilder) =>
                                                   {
@@ -210,5 +219,10 @@ app.MapControllerRoute(
     name: "default",
     pattern: "{controller=Home}/{action=Index}/{id?}");
 app.MapHub<RebuildHub>("/hubs/rebuild");
+
+// "live" says only that the app runs, so that a database that is down does not
+// restart the app. "ready" also asks the database.
+app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false });
+app.MapHealthChecks("/health/ready");
 
 app.Run();

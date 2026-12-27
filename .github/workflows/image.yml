@@ -1,0 +1,79 @@
+name: Image
+
+# The hosting panel deploys this image. The tag is the short commit id.
+
+on:
+  push:
+    branches: [master]
+    paths-ignore: ["**.md"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Build
+        run: dotnet build tests/SoundWords.Tests/SoundWords.Tests.csproj -c Release
+
+      # A TUnit project is a program of its own.
+      - name: Test
+        run: ./tests/SoundWords.Tests/bin/Release/net10.0/SoundWords.Tests --no-progress
+
+  image:
+    name: Publish the image
+    needs: test
+    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/soundwords/soundwords
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      # --pull gets the newest security fixes in the .NET images. Without --provenance=false, each
+      # image has three versions on GitHub, and the last step would count and remove its parts.
+      - name: Build
+        run: >-
+          docker build --pull --provenance=false
+          --file src/SoundWords/Dockerfile
+          --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          --label "org.opencontainers.image.revision=$GITHUB_SHA"
+          --tag "$IMAGE:${GITHUB_SHA::7}" src
+
+      - name: Publish
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
+          docker push "$IMAGE:${GITHUB_SHA::7}"
+          echo "Image for the panel: \`$IMAGE:${GITHUB_SHA::7}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      # A failure here must not make a published image look broken.
+      - name: Remove all but the ten newest images
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSIONS: orgs/${{ github.repository_owner }}/packages/container/soundwords/versions
+        run: |
+          gh api --paginate "$VERSIONS?per_page=100" --jq '.[] | [.created_at, .id] | @tsv' |
+            sort --reverse | tail --lines=+11 | cut --fields=2 |
+            while read -r id; do gh api --method DELETE "$VERSIONS/$id"; done
